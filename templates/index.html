@@ -657,6 +657,7 @@
     let isRunning = false;
     let currentInputMode = 'paste';
     let detectedUrls = [];
+    let fileInputCount = {{ input_count }};
 
     // Switch Tabs
     function switchTab(tab) {
@@ -701,6 +702,9 @@
         divFile.classList.remove('hidden');
         btnFile.className = "px-4 py-2 text-xs font-bold rounded-lg transition bg-white text-sky-700 shadow-xs border border-slate-200";
         btnPaste.className = "px-4 py-2 text-xs font-bold rounded-lg transition text-slate-500 hover:text-slate-900";
+        if (!isRunning) {
+          document.getElementById('kpiTotal').innerText = fileInputCount;
+        }
       }
     }
 
@@ -803,10 +807,18 @@
         document.getElementById('kpiSuccess').innerText = data.success_count;
         document.getElementById('kpiFailed').innerText = data.fail_count;
 
-        if (data.total > 0) {
-          document.getElementById('kpiTotal').innerText = data.total;
-        } else if (currentInputMode === 'paste' && !isRunning) {
-          document.getElementById('kpiTotal').innerText = detectedUrls.length;
+        if (currentInputMode === 'paste') {
+          if (isRunning || data.can_resume) {
+            document.getElementById('kpiTotal').innerText = data.total;
+          } else {
+            document.getElementById('kpiTotal').innerText = detectedUrls.length;
+          }
+        } else {
+          if (isRunning || data.can_resume) {
+            document.getElementById('kpiTotal').innerText = data.total;
+          } else {
+            document.getElementById('kpiTotal').innerText = fileInputCount;
+          }
         }
 
         // Auto-restore URLs into input box if empty and scraping is actively running OR paused
@@ -1112,6 +1124,7 @@
         });
         const data = await res.json();
         if (data.success) {
+          fileInputCount = data.count;
           document.getElementById('inputFileName').innerText = `${file.name} (${data.count} URLs)`;
           document.getElementById('kpiTotal').innerText = data.count;
           alert(`Successfully loaded ${file.name} with ${data.count} LinkedIn URLs.`);
