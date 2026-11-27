@@ -216,53 +216,60 @@ GOOGLEBOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/b
 
 
 def _try_googlebot(url: str, timeout: int) -> Dict[str, Any]:
-    """Fetch LinkedIn page using Googlebot UA and extract JSON-LD structured data and HTML info."""
-    headers = {
-        "User-Agent": GOOGLEBOT_UA,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.5",
-    }
-    try:
-        connect_t = min(3, timeout)
-        read_t = min(timeout, 6)
-        resp = HTTP_SESSION.get(url, headers=headers, timeout=(connect_t, read_t), allow_redirects=True)
-        if resp.status_code == 404:
-            return {"success": False, "error": "Page not found (404)",
-                    "linkedin_url": url, "_is_404": True}
-        if resp.status_code in (999, 429, 403):
-            return {"success": False, "error": f"Blocked (HTTP {resp.status_code})",
-                    "linkedin_url": url}
-        if resp.status_code != 200:
-            return {"success": False, "error": f"HTTP {resp.status_code}",
-                    "linkedin_url": url}
+    """Fetch LinkedIn page using Googlebot UA (and lightweight crawler fallback) to extract JSON-LD & HTML info."""
+    uas = [
+        GOOGLEBOT_UA,
+        "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    ]
+    last_err = "No structured data in response"
+    connect_t = min(2.5, timeout)
+    read_t = min(timeout, 5)
 
-        html = resp.text
+    for ua in uas:
+        headers = {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+        }
+        try:
+            resp = HTTP_SESSION.get(url, headers=headers, timeout=(connect_t, read_t), allow_redirects=True)
+            if resp.status_code == 404:
+                return {"success": False, "error": "Page not found (404)",
+                        "linkedin_url": url, "_is_404": True}
+            if resp.status_code in (999, 429, 403):
+                last_err = f"Blocked (HTTP {resp.status_code})"
+                continue
+            if resp.status_code != 200:
+                last_err = f"HTTP {resp.status_code}"
+                continue
 
-        if "authwall" in resp.url or "login" in resp.url:
-            return {"success": False, "error": "Auth wall redirect", "linkedin_url": url}
+            html = resp.text
 
-        info_jsonld = _parse_jsonld(html, url)
-        info_html = _parse_html(html, url) if BS4_AVAILABLE else {}
+            if "authwall" in resp.url or "/login" in resp.url:
+                last_err = "Auth wall redirect"
+                continue
 
-        if info_jsonld.get("success") or info_html.get("success"):
-            merged = {"success": True, "linkedin_url": url}
-            for k in ("name", "description", "website", "industry", "company_size",
-                      "employee_count", "headquarters", "founded", "followers"):
-                val = info_jsonld.get(k) or info_html.get(k) or ""
-                merged[k] = val
-            if not merged.get("employee_count"):
-                merged["employee_count"] = extract_associated_members(html)
-            merged = _enrich_result(merged)
-            if _has_useful_data(merged):
-                return merged
+            info_jsonld = _parse_jsonld(html, url)
+            info_html = _parse_html(html, url) if BS4_AVAILABLE else {}
 
-        return {"success": False, "error": "No structured data in response",
-                "linkedin_url": url}
+            if info_jsonld.get("success") or info_html.get("success"):
+                merged = {"success": True, "linkedin_url": url}
+                for k in ("name", "description", "website", "industry", "company_size",
+                          "employee_count", "headquarters", "founded", "followers"):
+                    val = info_jsonld.get(k) or info_html.get(k) or ""
+                    merged[k] = val
+                if not merged.get("employee_count"):
+                    merged["employee_count"] = extract_associated_members(html)
+                merged = _enrich_result(merged)
+                if _has_useful_data(merged):
+                    return merged
 
-    except requests.exceptions.Timeout:
-        return {"success": False, "error": "Timeout", "linkedin_url": url}
-    except Exception as e:
-        return {"success": False, "error": f"Googlebot error: {e}", "linkedin_url": url}
+        except requests.exceptions.Timeout:
+            last_err = "Timeout"
+        except Exception as e:
+            last_err = f"Googlebot error: {e}"
+
+    return {"success": False, "error": last_err, "linkedin_url": url}
 
 
 def _parse_jsonld(html: str, linkedin_url: str) -> Dict[str, Any]:
@@ -456,8 +463,8 @@ def _try_jina(url: str, timeout: int) -> Dict[str, Any]:
         "X-Timeout": str(timeout),
     }
     try:
-        connect_t = min(3, timeout)
-        read_t = min(timeout, 6)
+        connect_t = min(2.5, timeout)
+        read_t = min(timeout, 5)
         resp = HTTP_SESSION.get(jina_url, headers=headers, timeout=(connect_t, read_t))
         if resp.status_code != 200:
             return {"success": False, "error": f"Jina HTTP {resp.status_code}",
@@ -567,15 +574,15 @@ def _try_playwright(url: str, timeout: int) -> Dict[str, Any]:
     about_url = url.rstrip("/") + "/about/"
 
     # Prevent concurrent Chromium instances from causing Render 512MB RAM freeze
-    acquired = PLAYWRIGHT_LOCK.acquire(timeout=2.0)
+    acquired = PLAYWRIGHT_LOCK.acquire(timeout=0.1)
     if not acquired:
-        return {"success": False, "error": "Playwright busy, skipped to prevent memory spike", "linkedin_url": url}
+        return {"success": False, "error": "Playwright busy, skipped to keep throughput fast", "linkedin_url": url}
 
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 headless=True,
-                timeout=10000,
+                timeout=8000,
                 args=[
                     "--no-sandbox",
                     "--disable-setuid-sandbox",
@@ -593,13 +600,15 @@ def _try_playwright(url: str, timeout: int) -> Dict[str, Any]:
                     locale="en-US",
                 )
                 page = context.new_page()
+                # Abort heavy images/CSS/fonts to load 3-4x faster on cloud
+                page.route("**/*.{png,jpg,jpeg,gif,svg,webp,css,woff,woff2,ttf,eot}", lambda route: route.abort())
 
                 if stealth_sync:
                     stealth_sync(page)
 
-                pw_timeout = min(timeout, 8) * 1000
+                pw_timeout = min(timeout, 6) * 1000
                 resp = page.goto(about_url, wait_until="domcontentloaded", timeout=pw_timeout)
-                page.wait_for_timeout(500)
+                page.wait_for_timeout(150)
 
                 pw_status = resp.status if resp else 0
                 html = page.content()

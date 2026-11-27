@@ -467,8 +467,8 @@ class ScraperManager:
         self.active_run_id = ""
         self.source_name = ""
         self.batch_size = 20
-        self.max_workers = 5
-        self.timeout = 10
+        self.max_workers = 8
+        self.timeout = 8
         self.selected_fields = None
         self.last_completed_run = None
 
@@ -513,7 +513,7 @@ class ScraperManager:
                 "selected_fields": self.selected_fields
             }
 
-    def start_scraping(self, urls, max_workers=5, timeout=10, batch_size=20, resume=False, selected_fields=None, is_manual=False, user_email="", executed_by=""):
+    def start_scraping(self, urls, max_workers=8, timeout=8, batch_size=20, resume=False, selected_fields=None, is_manual=False, user_email="", executed_by=""):
         with self.lock:
             if self.is_running:
                 return False, "Scraper is already running for your account"
@@ -621,8 +621,8 @@ class ScraperManager:
                 self.is_running = False
             return
 
-        # Max 6 workers for high performance & safe rate-limit throughput
-        worker_count = min(max(1, self.max_workers), 6)
+        # Max 8 workers for high HTTP throughput on cloud
+        worker_count = min(max(1, self.max_workers), 8)
 
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=worker_count)
         try:
@@ -693,11 +693,18 @@ class ScraperManager:
 
                     self.add_log(msg, lvl)
 
-                    # Auto-save every 5 URLs to user's dedicated file
-                    if self.completed % 5 == 0:
+                    # Auto-save lightweight CSV every 10 URLs, full Excel every 25 URLs (avoids CPU bottleneck on Render)
+                    if self.completed % 25 == 0:
                         with self.lock:
                             recs_to_save = list(self.session_records)
                         safe_save(recs_to_save, self.user_output_xlsx, self.user_output_csv)
+                    elif self.completed % 10 == 0:
+                        with self.lock:
+                            recs_to_save = list(self.session_records)
+                        try:
+                            pd.DataFrame(recs_to_save).to_csv(self.user_output_csv, index=False, encoding="utf-8-sig")
+                        except Exception:
+                            pass
 
                     # Submit next URL if not requested to stop
                     with self.lock:
@@ -798,8 +805,8 @@ def api_status():
 @app.route("/api/start", methods=["POST"])
 def api_start():
     data = request.json or {}
-    workers = int(data.get("workers", 5))
-    timeout = int(data.get("timeout", 10))
+    workers = int(data.get("workers", 8))
+    timeout = int(data.get("timeout", 8))
     batch_size = int(data.get("batch_size", 20))
     selected_fields = data.get("fields", None)
 
