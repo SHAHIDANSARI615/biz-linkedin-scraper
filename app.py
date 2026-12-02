@@ -357,15 +357,57 @@ def format_row(r: dict, selected_fields: list = None) -> dict:
         extractor = ALL_FIELD_EXTRACTORS.get(f, lambda x: "")
         val = extractor(r)
         row[f] = clean_value_or_dash(val, f)
+
+    err_low = str(r.get("error", "")).lower()
+    meth_low = str(r.get("method_used", "")).lower()
+    row["_is_closed"] = bool(
+        r.get("is_closed")
+        or "404" in meth_low
+        or "404" in err_low
+        or "page not found" in err_low
+        or "doesn't exist" in err_low
+        or "isn't available" in err_low
+        or "unavailable" in err_low
+    )
     return row
 
 
+def _style_closed_rows_excel(excel_path: str, closed_flags: list):
+    """Highlight closed / 404 LinkedIn rows in Red inside the exported Excel workbook."""
+    if not any(closed_flags):
+        return
+    try:
+        import openpyxl
+        from openpyxl.styles import PatternFill, Font
+
+        wb = openpyxl.load_workbook(excel_path)
+        ws = wb.active
+        red_fill = PatternFill(start_color="FECACA", end_color="FECACA", fill_type="solid")
+        red_font = Font(color="991B1B", bold=True)
+
+        for row_offset, is_closed in enumerate(closed_flags, start=2):
+            if is_closed:
+                for col_idx in range(1, ws.max_column + 1):
+                    cell = ws.cell(row=row_offset, column=col_idx)
+                    cell.fill = red_fill
+                    cell.font = red_font
+        wb.save(excel_path)
+    except Exception as e:
+        print(f"[Warning] Excel red highlight error: {e}")
+
+
 def safe_save(results_list, excel_path=OUTPUT_FILE, csv_path=OUTPUT_CSV):
-    """Safely saves results to Excel and CSV, ensuring all blanks are '-'."""
+    """Safely saves results to Excel and CSV, ensuring all blanks are '-' and closed LinkedIn rows are Red in Excel."""
     if not results_list:
         return
 
-    df = pd.DataFrame(results_list)
+    closed_flags = [
+        bool(r.get("_is_closed") or "404" in str(r.get("Method Used", "")).lower())
+        for r in results_list
+    ]
+    clean_rows = [{k: v for k, v in r.items() if not str(k).startswith("_")} for r in results_list]
+
+    df = pd.DataFrame(clean_rows)
     df = df.fillna("-")
     for col in df.columns:
         df[col] = df[col].apply(lambda v: clean_value_or_dash(v, col))
@@ -379,11 +421,13 @@ def safe_save(results_list, excel_path=OUTPUT_FILE, csv_path=OUTPUT_CSV):
     # 2. Save Excel
     try:
         df.to_excel(excel_path, index=False, engine="openpyxl")
+        _style_closed_rows_excel(excel_path, closed_flags)
     except PermissionError:
         backup_name = f"output_autosave_{int(time.time())}.xlsx"
         print(f"[Warning] '{excel_path}' is open in Excel! Saved to '{backup_name}'.")
         try:
             df.to_excel(backup_name, index=False, engine="openpyxl")
+            _style_closed_rows_excel(backup_name, closed_flags)
         except Exception:
             pass
     except Exception as e:
@@ -621,8 +665,8 @@ class ScraperManager:
                 self.is_running = False
             return
 
-        # Max 8 workers for high HTTP throughput on cloud
-        worker_count = min(max(1, self.max_workers), 8)
+        # Max 12 workers (user-selectable speed: 3 / 5 / 8 / 12)
+        worker_count = min(max(1, self.max_workers), 12)
 
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=worker_count)
         try:

@@ -427,6 +427,47 @@ def _parse_html(html: str, linkedin_url: str) -> Dict[str, Any]:
         elif label == "founded":
             info["founded"] = value
 
+    # Fallback: <dt>/<dd> pairs and data-test-id="about-us__*" (used in modern LinkedIn public layouts)
+    if not info.get("industry"):
+        ind_el = soup.find(attrs={"data-test-id": "about-us__industry"})
+        if ind_el:
+            dd = ind_el.find("dd")
+            if dd:
+                info["industry"] = dd.get_text(strip=True)
+            else:
+                parts = [t.strip() for t in ind_el.stripped_strings if t.strip().lower() != "industry"]
+                if parts:
+                    info["industry"] = parts[0]
+
+    for dt in soup.find_all("dt"):
+        dt_lbl = dt.get_text(strip=True).lower()
+        dd = dt.find_next_sibling("dd")
+        if not dd:
+            continue
+        dd_val = dd.get_text(" ", strip=True)
+        if not dd_val:
+            continue
+        if "industry" in dt_lbl and not info.get("industry"):
+            info["industry"] = dd_val
+        elif "website" in dt_lbl and not info.get("website"):
+            link = dd.find("a")
+            info["website"] = clean_domain(link.get_text(strip=True) if link else dd_val)
+        elif "company size" in dt_lbl and not info.get("company_size"):
+            info["company_size"] = dd_val
+        elif "headquarters" in dt_lbl and not info.get("headquarters"):
+            info["headquarters"] = dd_val
+        elif "founded" in dt_lbl and not info.get("founded"):
+            info["founded"] = dd_val
+
+    if not info.get("industry"):
+        for sel in ["h2.top-card-layout__headline", ".top-card-layout__entity-info h2", ".org-top-card-summary__tagline"]:
+            el = soup.select_one(sel)
+            if el:
+                cand = el.get_text(" ", strip=True)
+                if cand and len(cand) < 80 and "follower" not in cand.lower() and "employee" not in cand.lower():
+                    info["industry"] = cand
+                    break
+
     # Extract employee count / associate members from HTML if not present
     if not info.get("employee_count"):
         for el in soup.find_all(["a", "span", "div", "h2", "h3", "p", "li"]):
@@ -519,9 +560,11 @@ def _parse_markdown(content: str, linkedin_url: str) -> Dict[str, Any]:
     if m:
         info["website"] = clean_domain(m.group(1).strip())
 
-    m = re.search(r'Industry\s+(.+?)(?:\n|$)', content)
+    m = re.search(r'(?:^|\n)\s*\**Industry\**[:\s]+([^\n]+)', content, re.IGNORECASE)
     if m:
-        info["industry"] = m.group(1).strip()
+        ind_val = re.sub(r'\*+', '', m.group(1)).strip()
+        if ind_val and len(ind_val) < 120:
+            info["industry"] = ind_val
 
     m = re.search(r'Company size\s+(.+?)(?:\n|$)', content)
     if m:
@@ -729,6 +772,7 @@ def scrape_company(linkedin_url: str, timeout: int = 15) -> Dict[str, Any]:
 
         if result.get("_is_404"):
             result.pop("_is_404", None)
+            result["is_closed"] = True
             result["method_used"] = f"{method_name}_404"
             return result
 

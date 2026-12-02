@@ -258,6 +258,22 @@
               Scrapes company details using our automated multi-method fallback engine. Each run is saved in Run History.
             </p>
 
+            <!-- Scraping Speed Selector -->
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+              <div class="flex items-center justify-between text-xs">
+                <label for="speedSelect" class="font-bold text-slate-700 flex items-center gap-1.5">
+                  <i class="fa-solid fa-gauge-high text-sky-600"></i> Scraping Speed
+                </label>
+                <span class="text-[11px] text-slate-400 font-medium">Concurrent Workers</span>
+              </div>
+              <select id="speedSelect" onchange="onSpeedChanged()" class="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-sky-500 cursor-pointer">
+                <option value="3">Safe / Steady (3 Workers)</option>
+                <option value="5">Balanced (5 Workers)</option>
+                <option value="8" selected>Fast (8 Workers - Recommended)</option>
+                <option value="12">Turbo (12 Workers - Max Speed)</option>
+              </select>
+            </div>
+
             <div class="space-y-2.5 pt-1">
               <!-- Regular Start Button Container -->
               <div id="startActionContainer">
@@ -972,9 +988,10 @@
       const banner = document.getElementById('completionBanner');
       if (banner) banner.classList.add('hidden');
 
+      const selectedSpeed = parseInt(document.getElementById('speedSelect')?.value || '8', 10);
       const payload = {
-        workers: 8,
-        timeout: 8,
+        workers: selectedSpeed,
+        timeout: selectedSpeed >= 12 ? 7 : 8,
         batch_size: 20,
         fields: selectedFields
       };
@@ -1451,12 +1468,24 @@
         .replace(/'/g, "&#039;");
     }
 
+    function onSpeedChanged() {
+      try {
+        const el = document.getElementById('speedSelect');
+        if (el) localStorage.setItem('biz_scraper_speed', el.value);
+      } catch (e) {}
+    }
+
     function initAppState() {
       try {
         localStorage.removeItem('biz_pasted_urls');
         const savedFields = localStorage.getItem('biz_selected_fields');
         if (savedFields) {
           applyFieldSelections(JSON.parse(savedFields));
+        }
+        const savedSpeed = localStorage.getItem('biz_scraper_speed');
+        const speedEl = document.getElementById('speedSelect');
+        if (savedSpeed && speedEl) {
+          speedEl.value = savedSpeed;
         }
       } catch (e) {}
       startPolling();
