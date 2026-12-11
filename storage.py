@@ -1,6 +1,7 @@
 import os
 import json
 import threading
+from urllib.parse import quote, unquote
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 _DB_LOCK = threading.RLock()
@@ -27,10 +28,23 @@ def get_db_status() -> dict:
     }
 
 
-def _get_conn():
-    url = DATABASE_URL
+def _sanitize_pg_url(url: str) -> str:
+    """Safely encode special characters (like @, #, $) in PostgreSQL password if present."""
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
+    if "://" in url and "@" in url:
+        scheme, rest = url.split("://", 1)
+        userinfo, host_part = rest.rsplit("@", 1)
+        if ":" in userinfo:
+            user, raw_pw = userinfo.split(":", 1)
+            # Decode first in case partially encoded, then cleanly percent-encode
+            clean_pw = quote(unquote(raw_pw), safe="")
+            return f"{scheme}://{user}:{clean_pw}@{host_part}"
+    return url
+
+
+def _get_conn():
+    url = _sanitize_pg_url(DATABASE_URL)
     if "sslmode=" not in url:
         return psycopg2.connect(url, connect_timeout=8, sslmode="require")
     return psycopg2.connect(url, connect_timeout=8)
