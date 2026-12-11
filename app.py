@@ -10,6 +10,15 @@ import requests
 from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, send_from_directory
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from linkedin_extractor import LinkedInScraper, scrape_company
+from storage import (
+    is_db_enabled,
+    init_db,
+    db_get_json,
+    db_set_json,
+    db_save_run_records,
+    db_get_run_records,
+    db_delete_run_records,
+)
 
 # UTF-8 stdout
 if hasattr(sys.stdout, "reconfigure"):
@@ -100,6 +109,9 @@ DEFAULT_ADMIN = "shahid@bizprospex.com"
 def get_admin_emails():
     """Returns list of authorized admin emails."""
     admins = [DEFAULT_ADMIN.lower()]
+    db_admins = db_get_json("admins", None)
+    if isinstance(db_admins, list):
+        return list(set([e.lower().strip() for e in db_admins if e and isinstance(e, str)] + [DEFAULT_ADMIN.lower()]))
     if os.path.exists(ADMINS_FILE):
         try:
             with open(ADMINS_FILE, "r", encoding="utf-8") as f:
@@ -124,28 +136,37 @@ def save_admin_emails(admins_list):
         clean = list(set([e.lower().strip() for e in admins_list if e and e.strip()]))
         if DEFAULT_ADMIN.lower() not in clean:
             clean.append(DEFAULT_ADMIN.lower())
+        db_set_json("admins", clean)
         with open(ADMINS_FILE, "w", encoding="utf-8") as f:
             json.dump(clean, f, indent=2)
     except Exception as e:
         print(f"[Error saving admins] {e}")
 
 
+def load_login_audit():
+    events = db_get_json("login_audit", None)
+    if isinstance(events, list):
+        return events
+    if os.path.exists(LOGIN_AUDIT_FILE):
+        try:
+            with open(LOGIN_AUDIT_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return []
+    return []
+
+
 def record_login_audit(email):
     """Record corporate login audit log (email and timestamp only)."""
     try:
-        events = []
-        if os.path.exists(LOGIN_AUDIT_FILE):
-            try:
-                with open(LOGIN_AUDIT_FILE, "r", encoding="utf-8") as f:
-                    events = json.load(f)
-            except Exception:
-                events = []
+        events = load_login_audit()
         event = {
             "email": email,
             "time": get_ist_now_str("%d %b %Y, %I:%M %p"),
         }
         events.insert(0, event)
         events = events[:500]
+        db_set_json("login_audit", events)
         with open(LOGIN_AUDIT_FILE, "w", encoding="utf-8") as f:
             json.dump(events, f, indent=2)
         print(f"🔔 [LOGIN AUDIT] User: {email} | Time: {event['time']}")
@@ -225,13 +246,7 @@ def api_admin_logins():
     if not is_user_admin(user_email):
         return jsonify({"error": "Unauthorized. Admin rights required."}), 403
 
-    events = []
-    if os.path.exists(LOGIN_AUDIT_FILE):
-        try:
-            with open(LOGIN_AUDIT_FILE, "r", encoding="utf-8") as f:
-                events = json.load(f)
-        except Exception:
-            events = []
+    events = load_login_audit()
     return jsonify({"success": True, "logins": events, "admins": get_admin_emails()})
 
 
@@ -274,7 +289,7 @@ def logout():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "app": "Biz Linkedin Scraper", "domain": ALLOWED_DOMAIN})
+    return jsonify({"status": "ok", "app": "Biz Linkedin Scraper", "domain": ALLOWED_DOMAIN, "persistent_db": is_db_enabled()})
 
 
 
@@ -439,6 +454,9 @@ def safe_save(results_list, excel_path=OUTPUT_FILE, csv_path=OUTPUT_CSV):
 # ==============================
 
 def load_history():
+    db_hist = db_get_json("history", None)
+    if isinstance(db_hist, list):
+        return db_hist
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
@@ -449,6 +467,7 @@ def load_history():
 
 
 def save_history(history):
+    db_set_json("history", history)
     try:
         with open(HISTORY_FILE, "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
@@ -464,6 +483,7 @@ def add_run_to_history(run_id, source_name, total, extracted, failed, fields, re
     csv_path = os.path.join(EXPORTS_DIR, csv_name)
 
     safe_save(records, excel_path, csv_path)
+    db_save_run_records(run_id, records)
 
     entry = {
         "id": run_id,
@@ -1026,14 +1046,21 @@ def api_download_history_file(run_id, file_type):
     if run.get("user_email", "").lower().strip() != user_email and not is_admin:
         return jsonify({"error": "Unauthorized access to this run"}), 403
 
+    excel_path = os.path.join(EXPORTS_DIR, run.get("excel_file", f"{run_id}.xlsx"))
+    csv_path = os.path.join(EXPORTS_DIR, run.get("csv_file", f"{run_id}.csv"))
+
+    # If local file was wiped by a Render deploy/restart, rebuild from permanent DB
+    if not os.path.exists(excel_path) or not os.path.exists(csv_path):
+        db_rows = db_get_run_records(run_id)
+        if db_rows:
+            safe_save(db_rows, excel_path, csv_path)
+
     if file_type.lower() == "excel":
-        file_path = os.path.join(EXPORTS_DIR, run.get("excel_file", f"{run_id}.xlsx"))
-        if os.path.exists(file_path):
-            return send_file(file_path, as_attachment=True, download_name=f"{run_id}_companies.xlsx")
+        if os.path.exists(excel_path):
+            return send_file(excel_path, as_attachment=True, download_name=f"{run_id}_companies.xlsx")
     elif file_type.lower() == "csv":
-        file_path = os.path.join(EXPORTS_DIR, run.get("csv_file", f"{run_id}.csv"))
-        if os.path.exists(file_path):
-            return send_file(file_path, as_attachment=True, download_name=f"{run_id}_companies.csv")
+        if os.path.exists(csv_path):
+            return send_file(csv_path, as_attachment=True, download_name=f"{run_id}_companies.csv")
 
     return jsonify({"error": "File not found"}), 404
 
@@ -1056,6 +1083,11 @@ def api_history_records(run_id):
     csv_path = os.path.join(EXPORTS_DIR, f"{run_id}.csv")
     excel_path = os.path.join(EXPORTS_DIR, f"{run_id}.xlsx")
     rows = []
+
+    if not os.path.exists(csv_path) and not os.path.exists(excel_path):
+        db_rows = db_get_run_records(run_id)
+        if db_rows:
+            safe_save(db_rows, excel_path, csv_path)
 
     if os.path.exists(csv_path):
         try:
@@ -1090,6 +1122,7 @@ def api_history_delete(run_id):
 
     updated = [r for r in history if r.get("id") != run_id]
     save_history(updated)
+    db_delete_run_records(run_id)
 
     for ext in [".xlsx", ".csv"]:
         fpath = os.path.join(EXPORTS_DIR, f"{run_id}{ext}")
