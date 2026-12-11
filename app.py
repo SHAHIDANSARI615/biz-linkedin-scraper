@@ -12,6 +12,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from linkedin_extractor import LinkedInScraper, scrape_company
 from storage import (
     is_db_enabled,
+    get_db_status,
     init_db,
     db_get_json,
     db_set_json,
@@ -289,7 +290,14 @@ def logout():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "app": "Biz Linkedin Scraper", "domain": ALLOWED_DOMAIN, "persistent_db": is_db_enabled()})
+    db_stat = get_db_status()
+    return jsonify({
+        "status": "ok",
+        "app": "Biz Linkedin Scraper",
+        "domain": ALLOWED_DOMAIN,
+        "persistent_db": db_stat["connected"],
+        "db_error": db_stat["error"],
+    })
 
 
 

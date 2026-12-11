@@ -5,6 +5,7 @@ import threading
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 _DB_LOCK = threading.RLock()
 _DB_READY = False
+_LAST_DB_ERROR = ""
 
 try:
     import psycopg2
@@ -17,15 +18,26 @@ def is_db_enabled() -> bool:
     return bool(DATABASE_URL and PSYCOPG2_AVAILABLE)
 
 
+def get_db_status() -> dict:
+    ok = init_db()
+    return {
+        "configured": is_db_enabled(),
+        "connected": ok,
+        "error": "" if ok else (_LAST_DB_ERROR or ("DATABASE_URL not set" if not DATABASE_URL else "psycopg2 not installed")),
+    }
+
+
 def _get_conn():
     url = DATABASE_URL
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
+    if "sslmode=" not in url:
+        return psycopg2.connect(url, connect_timeout=8, sslmode="require")
     return psycopg2.connect(url, connect_timeout=8)
 
 
 def init_db():
-    global _DB_READY
+    global _DB_READY, _LAST_DB_ERROR
     if not is_db_enabled():
         return False
     with _DB_LOCK:
@@ -54,9 +66,11 @@ def init_db():
                     )
                 conn.commit()
             _DB_READY = True
+            _LAST_DB_ERROR = ""
             print("[Storage] Permanent PostgreSQL database connected & ready.")
             return True
         except Exception as e:
+            _LAST_DB_ERROR = str(e)
             print(f"[Storage Warning] DB init failed: {e}")
             return False
 
