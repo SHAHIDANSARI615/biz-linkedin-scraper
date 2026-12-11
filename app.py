@@ -548,6 +548,24 @@ class ScraperManager:
         self.user_output_xlsx = os.path.join(EXPORTS_DIR, f"current_{safe_prefix}.xlsx")
         self.user_output_csv = os.path.join(EXPORTS_DIR, f"current_{safe_prefix}.csv")
 
+        # Restore latest completed run KPIs from persistent history on startup/restart
+        if self.user_email and self.user_email != "default":
+            try:
+                hist = load_history()
+                user_runs = [
+                    r for r in hist
+                    if r.get("user_email", "").lower().strip() == self.user_email
+                ]
+                if user_runs:
+                    latest_run = user_runs[0]
+                    self.last_completed_run = latest_run
+                    self.total = int(latest_run.get("total", 0) or 0)
+                    self.success_count = int(latest_run.get("extracted", 0) or 0)
+                    self.fail_count = int(latest_run.get("failed", 0) or 0)
+                    self.completed = self.success_count + self.fail_count
+            except Exception:
+                pass
+
     def add_log(self, msg, level="info"):
         timestamp = get_ist_now_str("%H:%M:%S")
         log_entry = {"time": timestamp, "msg": msg, "level": level}
