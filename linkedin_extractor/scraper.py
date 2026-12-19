@@ -35,7 +35,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from typing import Dict, Any, List
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs, unquote
 
 # High-performance persistent session with connection pooling
 HTTP_SESSION = requests.Session()
@@ -96,16 +96,23 @@ JUNK_DOMAINS = {
 
 
 def clean_domain(raw: str) -> str:
-    """Normalize URL/domain to bare domain. Returns '' for junk domains."""
+    """Normalize URL/domain to bare domain, unwrapping LinkedIn redirect URLs. Returns '' for junk domains."""
     if not raw:
         return ""
     raw = raw.strip()
+    if "linkedin.com/redir/" in raw and "url=" in raw:
+        try:
+            qs = parse_qs(urlparse(raw).query)
+            if "url" in qs and qs["url"]:
+                raw = unquote(qs["url"][0]).strip()
+        except Exception:
+            pass
     if raw.startswith("http"):
         parsed = urlparse(raw)
         raw = parsed.netloc or parsed.path
-    raw = re.sub(r"^www\.", "", raw).rstrip("/").split("/")[0]
+    raw = re.sub(r"^www\.", "", raw).rstrip("/").split("/")[0].split()[0]
     domain = raw.lower()
-    if domain in JUNK_DOMAINS:
+    if not domain or "." not in domain or domain in JUNK_DOMAINS:
         return ""
     return domain
 
@@ -149,19 +156,16 @@ def parse_count(val: Any) -> Any:
 
 
 def extract_associated_members(text: str) -> Any:
-    """Extract associated member / employee count from any text or HTML snippet."""
+    """Extract exact associated member / employee count from LinkedIn text or HTML."""
     if not text:
         return ""
     patterns = [
         r'([\d,]+)\s*(?:associated\s*members?|employees?\s*on\s*LinkedIn|members?\s*on\s*LinkedIn)',
-        r'(?:associated\s*members?|employees?\s*on\s*LinkedIn|members?\s*on\s*LinkedIn)[\s:]*([0-9,]+)',
         r'(?:discover|view|see)\s+(?:all\s+)?([\d,]+)\s+employees?',
         r'([\d,]+)\s*current\s*employees?',
         r'([\d,]+)\s*people\s*on\s*LinkedIn',
         r'associated\s*members?[:\s]+([\d,]+)',
-        r'([\d,]+)\s*associated',
         r'>\s*([\d,]+)\s*<\/[^>]+>\s*(?:associated\s*members?|employees?\s*on\s*LinkedIn)',
-        r'(?:associated\s*members?|employees?\s*on\s*LinkedIn)\s*<\/[^>]+>\s*<\w+[^>]*>\s*([\d,]+)',
     ]
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
@@ -307,8 +311,8 @@ def _try_googlebot(url: str, timeout: int) -> Dict[str, Any]:
                 for k in ("name", "description", "website", "industry", "company_size",
                           "employee_count", "headquarters", "founded", "followers"):
                     if k == "employee_count":
-                        # HTML 'associated members' is more exact than JSON-LD numberOfEmployees
-                        val = info_html.get(k) or info_jsonld.get(k) or ""
+                        # Only trust visible on-page Associated Members (JSON-LD numberOfEmployees can be inaccurate/hidden)
+                        val = info_html.get(k) or ""
                     else:
                         val = info_jsonld.get(k) or info_html.get(k) or ""
                     merged[k] = val
@@ -462,7 +466,12 @@ def _parse_html(html: str, linkedin_url: str) -> Dict[str, Any]:
 
         if label == "website":
             link = block.select_one('a')
-            info["website"] = clean_domain(link.get_text(strip=True) if link else value)
+            cand = ""
+            if link:
+                cand = clean_domain(link.get_text(strip=True)) or clean_domain(link.get("href", ""))
+            if not cand:
+                cand = clean_domain(value)
+            info["website"] = cand
         elif label == "industry":
             info["industry"] = value
         elif label == "company size":
@@ -537,9 +546,11 @@ def _parse_html(html: str, linkedin_url: str) -> Dict[str, Any]:
     if not info.get("website"):
         for a in soup.select('a[href]'):
             href = a.get('href', '')
-            if href.startswith('http') and 'linkedin.com' not in href:
-                info["website"] = clean_domain(href)
-                break
+            if href.startswith('http'):
+                cand = clean_domain(href)
+                if cand:
+                    info["website"] = cand
+                    break
 
     if not info.get("name") and not info.get("description"):
         return {"success": False, "error": "No data parsed from HTML",
@@ -610,7 +621,7 @@ def _parse_markdown(content: str, linkedin_url: str) -> Dict[str, Any]:
                 info["description"] = text
                 break
 
-    m = re.search(r'Website\s+\[?([^\s\]\n]+)', content)
+    m = re.search(r'(?:^|\n)\s*\**Website\**[:\s]+\[?([^\s\]\n]+)', content, re.IGNORECASE)
     if m:
         info["website"] = clean_domain(m.group(1).strip())
 
@@ -724,7 +735,7 @@ def _try_playwright(url: str, timeout: int) -> Dict[str, Any]:
             for k in ("name", "description", "website", "industry", "company_size",
                       "employee_count", "headquarters", "founded", "followers"):
                 if k == "employee_count":
-                    val = info_html.get(k) or info_jsonld.get(k) or ""
+                    val = info_html.get(k) or ""
                 else:
                     val = info_jsonld.get(k) or info_html.get(k) or ""
                 merged[k] = val
