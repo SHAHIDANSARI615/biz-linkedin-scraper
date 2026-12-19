@@ -7,6 +7,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 _DB_LOCK = threading.RLock()
 _DB_READY = False
 _LAST_DB_ERROR = ""
+_KV_CACHE = {}
+_KV_CACHE_MISS = object()
 
 try:
     import psycopg2
@@ -90,6 +92,10 @@ def init_db():
 
 
 def db_get_json(key: str, default=None):
+    with _DB_LOCK:
+        cached = _KV_CACHE.get(key, _KV_CACHE_MISS)
+        if cached is not _KV_CACHE_MISS:
+            return cached
     if not init_db():
         return default
     try:
@@ -98,13 +104,20 @@ def db_get_json(key: str, default=None):
                 cur.execute("SELECT value_json FROM app_kv WHERE key = %s", (key,))
                 row = cur.fetchone()
                 if row and row[0]:
-                    return json.loads(row[0])
+                    val = json.loads(row[0])
+                    with _DB_LOCK:
+                        _KV_CACHE[key] = val
+                    return val
     except Exception as e:
         print(f"[Storage Warning] db_get_json({key}) error: {e}")
+    with _DB_LOCK:
+        _KV_CACHE[key] = default
     return default
 
 
 def db_set_json(key: str, value) -> bool:
+    with _DB_LOCK:
+        _KV_CACHE[key] = value
     if not init_db():
         return False
     try:

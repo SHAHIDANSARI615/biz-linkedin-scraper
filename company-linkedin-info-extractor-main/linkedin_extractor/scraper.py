@@ -111,10 +111,11 @@ def clean_domain(raw: str) -> str:
 
 
 def _normalize_url(url: str) -> str:
-    """Ensure URL starts with https and points to company page root."""
-    url = url.strip().rstrip("/")
+    """Ensure URL starts with https, uses www.linkedin.com (English), and points to company root."""
+    url = url.strip().split("?")[0].rstrip("/")
     if not url.startswith("http"):
         url = "https://" + url
+    url = re.sub(r"^https?://[a-z]{2,3}\.linkedin\.com/", "https://www.linkedin.com/", url, flags=re.IGNORECASE)
     url = re.sub(r"/(about|jobs|people|posts|videos|life)/?$", "", url)
     return url
 
@@ -171,8 +172,52 @@ def extract_associated_members(text: str) -> Any:
     return ""
 
 
+def _needs_english_translation(text: str) -> bool:
+    """Return True if text appears to be in a non-English language."""
+    if not text or not isinstance(text, str):
+        return False
+    # Check for non-ASCII letters (accented European chars, Arabic, Cyrillic, CJK, etc.)
+    for ch in text:
+        code = ord(ch)
+        if code > 127 and ch not in ("’", "‘", "“", "”", "—", "–", "•", "·", "©", "®", "™", "€", "£", "₹", "°", "…", "\u00a0"):
+            return True
+    low = f" {text.lower()} "
+    foreign_markers = (
+        " de ", " la ", " el ", " los ", " las ", " y ", " del ", " para ", " con ", " por ",
+        " und ", " der ", " die ", " das ", " mit ", " für ", " von ", " auf ", " ist ",
+        " et ", " pour ", " avec ", " des ", " les ", " une ", " dans ", " est ", " sur ",
+        " van ", " voor ", " het ", " een ", " met ", " zijn ",
+        " di ", " della ", " per ", " che ", " sono ",
+        " empresa ", " servicios ", " développement ", " unternehmen ", " société ", " beratung ",
+    )
+    hits = sum(1 for m in foreign_markers if m in low)
+    return hits >= 2
+
+
+def _translate_to_english(text: str) -> str:
+    """Translate non-English Industry or Description text to English cleanly."""
+    if not _needs_english_translation(text):
+        return text
+    try:
+        snippet = text.strip()[:2500]
+        resp = HTTP_SESSION.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": snippet},
+            timeout=(2.5, 4),
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                translated = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg[0])
+                if translated.strip():
+                    return translated.strip()
+    except Exception:
+        pass
+    return text
+
+
 def _enrich_result(info: Dict[str, Any]) -> Dict[str, Any]:
-    """Add employees_min/max from company_size, ensure all keys exist."""
+    """Add employees_min/max from company_size, ensure all keys exist, and ensure English Industry/Description."""
     emp_min, emp_max = parse_size(info.get("company_size", ""))
     info["employees_min"] = emp_min
     info["employees_max"] = emp_max
@@ -182,6 +227,10 @@ def _enrich_result(info: Dict[str, Any]) -> Dict[str, Any]:
             info["employee_count"] = assoc
     if "employee_count" in info and info["employee_count"] != "":
         info["employee_count"] = parse_count(info["employee_count"])
+    if info.get("industry"):
+        info["industry"] = _translate_to_english(str(info["industry"]))
+    if info.get("description"):
+        info["description"] = _translate_to_english(str(info["description"]))
     for key in ("name", "description", "website", "industry", "company_size",
                 "employee_count", "headquarters", "founded", "followers"):
         info.setdefault(key, "")
@@ -229,7 +278,8 @@ def _try_googlebot(url: str, timeout: int) -> Dict[str, Any]:
         headers = {
             "User-Agent": ua,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Language": "en-US,en;q=1.0",
+            "Cookie": "lang=v=2&lang=en-us",
         }
         try:
             resp = HTTP_SESSION.get(url, headers=headers, timeout=(connect_t, read_t), allow_redirects=True)
@@ -256,7 +306,11 @@ def _try_googlebot(url: str, timeout: int) -> Dict[str, Any]:
                 merged = {"success": True, "linkedin_url": url}
                 for k in ("name", "description", "website", "industry", "company_size",
                           "employee_count", "headquarters", "founded", "followers"):
-                    val = info_jsonld.get(k) or info_html.get(k) or ""
+                    if k == "employee_count":
+                        # HTML 'associated members' is more exact than JSON-LD numberOfEmployees
+                        val = info_html.get(k) or info_jsonld.get(k) or ""
+                    else:
+                        val = info_jsonld.get(k) or info_html.get(k) or ""
                     merged[k] = val
                 if not merged.get("employee_count"):
                     merged["employee_count"] = extract_associated_members(html)
@@ -669,7 +723,10 @@ def _try_playwright(url: str, timeout: int) -> Dict[str, Any]:
             merged = {"success": True, "linkedin_url": url}
             for k in ("name", "description", "website", "industry", "company_size",
                       "employee_count", "headquarters", "founded", "followers"):
-                val = info_jsonld.get(k) or info_html.get(k) or ""
+                if k == "employee_count":
+                    val = info_html.get(k) or info_jsonld.get(k) or ""
+                else:
+                    val = info_jsonld.get(k) or info_html.get(k) or ""
                 merged[k] = val
             if not merged.get("employee_count"):
                 merged["employee_count"] = extract_associated_members(html)

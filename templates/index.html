@@ -1335,14 +1335,21 @@
     }
 
     async function openLoginAuditModal() {
+      const tbody = document.getElementById('loginAuditTableBody');
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="2" class="px-4 py-8 text-center text-slate-400 font-medium"><i class="fa-solid fa-spinner animate-spin mr-1.5"></i> Loading login activity...</td></tr>`;
+      }
+      switchAdminTab('logins');
+      document.getElementById('loginAuditModal').classList.remove('hidden');
+
       try {
         const res = await fetch('/api/admin/logins');
         if (res.status === 403) {
+          closeLoginAuditModal();
           alert("Access Denied: Only authorized administrators can access this view.");
           return;
         }
         const data = await res.json();
-        const tbody = document.getElementById('loginAuditTableBody');
 
         currentAdmins = data.admins || [];
         renderAdminList(currentAdmins);
@@ -1362,10 +1369,8 @@
             </tr>
           `).join('');
         }
-        switchAdminTab('logins');
-        document.getElementById('loginAuditModal').classList.remove('hidden');
       } catch (e) {
-        alert("Error loading admin data: " + e);
+        if (tbody) tbody.innerHTML = `<tr><td colspan="2" class="px-4 py-8 text-center text-rose-500 font-medium">Error loading admin data.</td></tr>`;
       }
     }
 
